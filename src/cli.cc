@@ -27,7 +27,6 @@ namespace VSKS
             "  -h, --help                Show this help\n\n"
             "Commands:\n"
             "  -l, --list [EXT-ID]                             List extensions or secrets\n"
-            "      --extensions                                List all extensions with secrets\n"
             "      --keys <EXT-ID>                             List keys for an extension\n"
             "      --search <QUERY>                            Search extensions/keys\n"
             "      --exists <EXT-ID> <KEY>                     Check if secret exists\n"
@@ -111,11 +110,6 @@ namespace VSKS
                 }
             }
 
-            else if (a == "--extensions")
-            {
-                opts.extensions = true;
-            }
-
             else if (a == "--keys")
             {
                 opts.keys = true;
@@ -195,7 +189,7 @@ namespace VSKS
         }
 
         bool any_cmd =
-            opts.list       || opts.extensions || opts.keys       ||
+            opts.list       || opts.keys       ||
             opts.search_cmd || opts.exists_Cmd || opts.rm         ||
             opts.get        || opts.set_cmd    || opts.copy_cmd   ||
             opts.move_cmd   || opts.clear_cmd  || opts.import_cmd ||
@@ -275,11 +269,6 @@ namespace VSKS
             {
                 print_secrets(db.list_secrets(options.arg1), options.json);
             }
-        }
-
-        else if (options.extensions)
-        {
-            print_list(db.list_extensions(), options.json);
         }
 
         else if (options.keys)
