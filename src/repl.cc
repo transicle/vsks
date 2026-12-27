@@ -1,5 +1,7 @@
 #include <iostream>
 #include <sstream>
+#include <termios.h>
+#include <unistd.h>
 #include <vector>
 
 #include "io.hh"
@@ -7,6 +9,357 @@
 
 namespace VSKS
 {
+    struct RawModeGuard
+    {
+        termios original{};
+        bool active = false;
+
+        RawModeGuard()
+        {
+            if (tcgetattr(STDIN_FILENO, &original) == 0)
+            {
+                termios raw = original;
+                raw.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | ISIG);
+                raw.c_cc[VMIN] = 1;
+                raw.c_cc[VTIME] = 0;
+
+                if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0)
+                {
+                    active = true;
+                }
+            }
+        }
+
+        ~RawModeGuard()
+        {
+            if (active)
+            {
+                tcsetattr(STDIN_FILENO, TCSANOW, &original);
+            }
+        }
+    };
+
+    static bool read_line(
+        const std::string& prompt,
+        const std::vector<std::string>& history,
+        std::string& out_line
+    ) {
+        if (!isatty(STDIN_FILENO))
+        {
+            if (!prompt.empty())
+            {
+                std::cout << prompt << std::flush;
+            }
+
+            return static_cast<bool>(std::getline(std::cin, out_line));
+        }
+
+        RawModeGuard raw_mode;
+
+        if (!prompt.empty())
+        {
+            std::cout << prompt << std::flush;
+        }
+
+        std::string buffer;
+        std::string draft;
+        size_t cursor = 0;
+        size_t history_index = history.size();
+
+        auto redraw = [&]()
+        {
+            std::cout << "\r" << prompt << buffer << "\x1b[K";
+
+            if (cursor < buffer.size())
+            {
+                std::cout << "\x1b[" << (buffer.size() - cursor) << "D";
+            }
+
+            std::cout << std::flush;
+        };
+
+        auto move_history_up = [&]()
+        {
+            if (history.empty() || history_index == 0)
+            {
+                return;
+            }
+
+            if (history_index == history.size())
+            {
+                draft = buffer;
+            }
+
+            --history_index;
+            buffer = history[history_index];
+            cursor = buffer.size();
+            redraw();
+        };
+
+        auto move_history_down = [&]()
+        {
+            if (history_index >= history.size())
+            {
+                return;
+            }
+
+            ++history_index;
+
+            if (history_index == history.size())
+            {
+                buffer = draft;
+            }
+
+            else
+            {
+                buffer = history[history_index];
+            }
+
+            cursor = buffer.size();
+            redraw();
+        };
+
+        while (true)
+        {
+            char c = 0;
+            ssize_t n = read(STDIN_FILENO, &c, 1);
+
+            if (n <= 0)
+            {
+                std::cout << "\n" << std::flush;
+                return false;
+            }
+
+            if (c == '\n' || c == '\r')
+            {
+                std::cout << "\n" << std::flush;
+                out_line = buffer;
+                return true;
+            }
+
+            if (c == 3)
+            {
+                std::cout << "\n" << std::flush;
+                return false;
+            }
+
+            if (c == 4)
+            {
+                if (buffer.empty())
+                {
+                    std::cout << "\n" << std::flush;
+                    return false;
+                }
+
+                if (cursor < buffer.size())
+                {
+                    buffer.erase(cursor, 1);
+                    redraw();
+                }
+
+                continue;
+            }
+
+            if (c == 127 || c == 8)
+            {
+                if (cursor > 0)
+                {
+                    buffer.erase(cursor - 1, 1);
+                    --cursor;
+                    redraw();
+                }
+
+                continue;
+            }
+
+            if (c == 1)
+            {
+                cursor = 0;
+                redraw();
+                continue;
+            }
+
+            if (c == 5)
+            {
+                cursor = buffer.size();
+                redraw();
+                continue;
+            }
+
+            if (c == 21)
+            {
+                buffer.erase(0, cursor);
+                cursor = 0;
+                redraw();
+                continue;
+            }
+
+            if (c == 11)
+            {
+                buffer.erase(cursor);
+                redraw();
+                continue;
+            }
+
+            if (c == 27)
+            {
+                char seq0 = 0;
+                if (read(STDIN_FILENO, &seq0, 1) <= 0)
+                {
+                    continue;
+                }
+
+                if (seq0 == '[')
+                {
+                    char seq1 = 0;
+                    if (read(STDIN_FILENO, &seq1, 1) <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (seq1 == 'A')
+                    {
+                        move_history_up();
+                    }
+
+                    else if (seq1 == 'B')
+                    {
+                        move_history_down();
+                    }
+
+                    else if (seq1 == 'C')
+                    {
+                        if (cursor < buffer.size())
+                        {
+                            ++cursor;
+                            redraw();
+                        }
+                    }
+
+                    else if (seq1 == 'D')
+                    {
+                        if (cursor > 0)
+                        {
+                            --cursor;
+                            redraw();
+                        }
+                    }
+
+                    else if (seq1 == 'H')
+                    {
+                        cursor = 0;
+                        redraw();
+                    }
+
+                    else if (seq1 == 'F')
+                    {
+                        cursor = buffer.size();
+                        redraw();
+                    }
+
+                    else if (seq1 >= '0' && seq1 <= '9')
+                    {
+                        char seq2 = 0;
+                        if (read(STDIN_FILENO, &seq2, 1) <= 0)
+                        {
+                            continue;
+                        }
+
+                        if (seq2 == '~')
+                        {
+                            if (seq1 == '3' && cursor < buffer.size())
+                            {
+                                buffer.erase(cursor, 1);
+                                redraw();
+                            }
+
+                            else if (seq1 == '1' || seq1 == '7')
+                            {
+                                cursor = 0;
+                                redraw();
+                            }
+
+                            else if (seq1 == '4' || seq1 == '8')
+                            {
+                                cursor = buffer.size();
+                                redraw();
+                            }
+                        }
+
+                        else
+                        {
+                            while (seq2 < 0x40 || seq2 > 0x7E)
+                            {
+                                if (read(STDIN_FILENO, &seq2, 1) <= 0)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else if (seq0 == 'O')
+                {
+                    char seq1 = 0;
+                    if (read(STDIN_FILENO, &seq1, 1) <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (seq1 == 'A')
+                    {
+                        move_history_up();
+                    }
+
+                    else if (seq1 == 'B')
+                    {
+                        move_history_down();
+                    }
+
+                    else if (seq1 == 'C')
+                    {
+                        if (cursor < buffer.size())
+                        {
+                            ++cursor;
+                            redraw();
+                        }
+                    }
+
+                    else if (seq1 == 'D')
+                    {
+                        if (cursor > 0)
+                        {
+                            --cursor;
+                            redraw();
+                        }
+                    }
+
+                    else if (seq1 == 'H')
+                    {
+                        cursor = 0;
+                        redraw();
+                    }
+
+                    else if (seq1 == 'F')
+                    {
+                        cursor = buffer.size();
+                        redraw();
+                    }
+                }
+
+                continue;
+            }
+
+            if (static_cast<unsigned char>(c) >= 32)
+            {
+                buffer.insert(cursor, 1, c);
+                ++cursor;
+                redraw();
+            }
+        }
+    }
+
     static std::vector<std::string> split_args(
         const std::string& line
     ) {
@@ -89,16 +442,13 @@ namespace VSKS
             std::cout << "VSKS REPL, type 'help' for commands, 'exit' to quit.\n";
         }
 
+        std::vector<std::string> history;
+        std::string prompt = quiet ? "" : "VSKS >> ";
         std::string line;
 
         while (true)
         {
-            if (!quiet)
-            {
-                std::cout << "VSKS >> ";
-            }
-
-            if (!std::getline(std::cin, line))
+            if (!read_line(prompt, history, line))
             {
                 break;
             }
@@ -107,6 +457,11 @@ namespace VSKS
             if (args.empty())
             {
                 continue;
+            }
+
+            if (history.empty() || history.back() != line)
+            {
+                history.push_back(line);
             }
 
             const auto& cmd = args[0];
