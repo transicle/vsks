@@ -1,4 +1,4 @@
-# VSKS <img src="assets/icon.png" width="128" align="right">
+# VSKS <img src="https://github.com/transicle/vsks/blob/main/assets/icon.png" width="128" align="right">
 
 A reworked and Linux focused [**VSCode Secrets Explorer** (VSCSE)](https://github.com/xNasuni/vscse/) fork, adding more features, better compatability with multiple editions of VSCode, and reliable stability.
 
